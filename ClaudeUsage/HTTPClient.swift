@@ -80,13 +80,18 @@ nonisolated enum RetryAfter {
 }
 
 /// How long to stay quiet after a 429: the server's hint when it gives one,
-/// never less than `minimumBackoff`.
+/// never less than `minimumBackoff`, doubled for each 429 in a row.
 struct RateLimitPolicy {
     let defaultBackoff: TimeInterval
     var minimumBackoff: TimeInterval = 60
+    /// Where the doubling stops; a longer Retry-After is still honoured.
+    var maximumBackoff: TimeInterval = 3600
 
-    func cooldown(retryAfter: TimeInterval?) -> TimeInterval {
-        max(retryAfter ?? defaultBackoff, minimumBackoff)
+    /// `consecutive` counts the 429s in a row, this one included.
+    func cooldown(retryAfter: TimeInterval?, consecutive: Int = 1) -> TimeInterval {
+        let base = max(retryAfter ?? defaultBackoff, minimumBackoff)
+        let doubled = base * Double(1 << min(max(consecutive - 1, 0), 10))
+        return max(base, min(doubled, maximumBackoff))
     }
 }
 

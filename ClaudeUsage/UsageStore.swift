@@ -110,7 +110,13 @@ final class UsageStore {
     @ObservationIgnored private var authWork: ScheduledWork?
     @ObservationIgnored private var wakeWork: ScheduledWork?
     @ObservationIgnored private var consecutiveTransientFailures = 0
+    /// Cooldowns started since the last success; each one doubles the next.
+    @ObservationIgnored private var consecutiveRateLimits = 0
     @ObservationIgnored private var resetsLastAttemptAt: Date?
+    /// Set by a 429: the next success leaves the optional resets request out.
+    @ObservationIgnored private var resetsHeldAfterRateLimit = false
+    /// A due resets check that the hold put off; the success after it makes it.
+    @ObservationIgnored private var resetsCheckOwed = false
 
     /// A post-refresh check or manual retry that arrived mid-refresh runs once that ends.
     @ObservationIgnored private var rerunRequested = false
@@ -129,8 +135,8 @@ final class UsageStore {
     /// Popover opens and wakes within this long of a success show the existing snapshot.
     private let popoverDebounceInterval: TimeInterval = 60
 
-    /// The endpoint is known for persistent 429s (anthropics/claude-code#31021),
-    /// so a 429 without a usable Retry-After means five quiet minutes.
+    /// The endpoint is known for persistent 429s (anthropics/claude-code#31021): one
+    /// without a usable Retry-After means five quiet minutes, doubling while they last.
     private let rateLimitPolicy = RateLimitPolicy(defaultBackoff: 300)
 
     init(dependencies: Dependencies) {
@@ -366,16 +372,20 @@ final class UsageStore {
             succeeded(with: response)
             await refreshResets(previous: previous, accessToken: credentials.accessToken)
         } catch UsageAPIError.rateLimited(let retryAfter) {
-            let backoff = rateLimitPolicy.cooldown(retryAfter: retryAfter)
-            DiagnosticLog.shared.log(.api, "HTTP 429 on token \(credentials.fingerprint) — Retry-After \(retryAfter.map { "\(Int($0)) s" } ?? "missing")")
+            let hint = retryAfter.map { "Retry-After \(Int($0)) s" } ?? "no usable Retry-After"
+            DiagnosticLog.shared.log(.api, "HTTP 429 on token \(credentials.fingerprint) — \(hint)")
             if retryOnRotation, let rotated = await rotatedAfterRejection(of: credentials) {
                 await fetchUsage(using: rotated, reason: "retry after 429", retryOnRotation: false)
                 return
             }
-            DiagnosticLog.shared.log(.api, "Rate limited; cooling down for \(Int(backoff)) s")
+            consecutiveRateLimits += 1
+            let backoff = rateLimitPolicy.cooldown(retryAfter: retryAfter, consecutive: consecutiveRateLimits)
+            let run = consecutiveRateLimits > 1 ? " (\(consecutiveRateLimits) in a row)" : ""
+            DiagnosticLog.shared.log(.api, "Rate limited\(run); cooling down for \(Int(backoff)) s")
             let until = dependencies.now().addingTimeInterval(backoff)
             rateLimitedUntil = until
             failure = .rateLimited(until: until)
+            resetsHeldAfterRateLimit = true
         } catch UsageAPIError.unauthorized {
             DiagnosticLog.shared.log(.api, "HTTP 401/403 — token \(credentials.fingerprint) rejected")
             cachedCredentials = nil
@@ -416,6 +426,7 @@ final class UsageStore {
         retryWork?.cancel()
         retryWork = nil
         consecutiveTransientFailures = 0
+        consecutiveRateLimits = 0
         scheduleNextPoll()
 
         let snapshot = Self.buildSnapshot(from: response, fetchedAt: dependencies.now())
@@ -433,7 +444,15 @@ final class UsageStore {
     /// hands them to the notifier. Its failures never touch the bars or `failure`.
     private func refreshResets(previous: UsageSnapshot?, accessToken: String) async {
         guard let current = snapshot else { return }
-        if ResetsRefreshPolicy.isDue(lastAttempt: resetsLastAttemptAt, previous: previous, current: current, now: dependencies.now()) {
+        let due = ResetsRefreshPolicy.isDue(lastAttempt: resetsLastAttemptAt, previous: previous, current: current, now: dependencies.now())
+        if resetsHeldAfterRateLimit {
+            resetsHeldAfterRateLimit = false
+            if due {
+                resetsCheckOwed = true
+                DiagnosticLog.shared.log(.api, "Limit resets check put off: first success after a 429")
+            }
+        } else if due || resetsCheckOwed {
+            resetsCheckOwed = false
             resetsLastAttemptAt = dependencies.now()
             await fetchResets(accessToken: accessToken)
         }

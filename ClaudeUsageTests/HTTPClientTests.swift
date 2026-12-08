@@ -73,4 +73,22 @@ struct RateLimitPolicyTests {
     func longRetryAfterHonoured() {
         #expect(policy.cooldown(retryAfter: 3600) == 3600)
     }
+
+    @Test("429s in a row double the cooldown, up to an hour", arguments: [
+        (1, 300.0), (2, 600.0), (3, 1200.0), (4, 2400.0), (5, 3600.0), (9, 3600.0),
+    ])
+    func consecutiveDoubles(consecutive: Int, cooldown: TimeInterval) {
+        #expect(policy.cooldown(retryAfter: nil, consecutive: consecutive) == cooldown)
+    }
+
+    @Test("the doubling starts from the server's Retry-After, floored first")
+    func doublingStartsFromRetryAfter() {
+        #expect(policy.cooldown(retryAfter: 120, consecutive: 2) == 240)
+        #expect(policy.cooldown(retryAfter: 5, consecutive: 3) == 240)
+    }
+
+    @Test("a Retry-After longer than an hour is never shortened")
+    func longHintIsKept() {
+        #expect(policy.cooldown(retryAfter: 7200, consecutive: 3) == 7200)
+    }
 }
