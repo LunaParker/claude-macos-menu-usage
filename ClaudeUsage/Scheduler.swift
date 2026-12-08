@@ -27,11 +27,15 @@ final class ScheduledWork {
 
 final class LiveScheduler: Scheduler {
     func schedule(after delay: Duration, _ work: @escaping @MainActor () async -> Void) -> ScheduledWork {
+        var hasStarted = false
         let task = Task { @MainActor in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
+            hasStarted = true
             await work()
         }
-        return ScheduledWork { task.cancel() }
+        // Only the wait can be cancelled: a refresh that succeeds cancels the
+        // retry or post-refresh booking it may be running in.
+        return ScheduledWork { if !hasStarted { task.cancel() } }
     }
 }

@@ -175,7 +175,7 @@ final class UsageStore {
     }
 
     private func poll() async {
-        // This booking has fired; cancelling it now would cancel the poll itself.
+        // This booking has fired; nothing is left to cancel.
         pollWork = nil
         await refresh(trigger: .poll)
         scheduleNextPoll()
