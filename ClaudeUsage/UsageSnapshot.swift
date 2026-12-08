@@ -68,6 +68,16 @@ nonisolated struct UsageSnapshot: Equatable, Sendable {
     }
 }
 
+nonisolated extension UsageSnapshot {
+    /// Whether nothing that moves when Claude is used has changed: each bar's fill and
+    /// the Extra Usage spend. Reset times jitter between responses, so they don't count.
+    func hasSameReadings(as other: UsageSnapshot) -> Bool {
+        bars.map(\.id) == other.bars.map(\.id)
+            && bars.map(\.fraction) == other.bars.map(\.fraction)
+            && extraUsage?.used == other.extraUsage?.used
+    }
+}
+
 // MARK: - Snapshot builder
 
 extension UsageStore {

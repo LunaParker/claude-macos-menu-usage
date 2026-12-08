@@ -15,6 +15,8 @@ nonisolated enum PollInterval {
     /// inside its 30-minute staleness limit.
     static let stops = [300, 600, 900]
     static let range = 300...900
+    /// With no reading moved for this long, polls come this far apart: the slowest stop.
+    static let idleSeconds = 900
 
     /// A stored value outside the range (an old or hand-edited preference) falls back to the default.
     static func effectiveSeconds(stored: Int) -> Int {

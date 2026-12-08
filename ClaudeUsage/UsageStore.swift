@@ -57,6 +57,14 @@ final class UsageStore {
         case intent
         /// The displays woke; debounced like `.popover`.
         case wake
+
+        /// Someone asked for usage, where the others are the timer and the store's own follow-ups.
+        var isAsking: Bool {
+            switch self {
+            case .popover, .manual, .intent, .wake: true
+            case .poll, .retry, .postRefresh: false
+            }
+        }
     }
 
     /// The latest usage. Kept through transient failures; `failure` says why it may be stale.
@@ -106,6 +114,10 @@ final class UsageStore {
     @ObservationIgnored private let dependencies: Dependencies
     @ObservationIgnored private var pollWork: ScheduledWork?
     @ObservationIgnored private var isPolling = false
+    /// When a reading last moved or someone last asked for usage; polls slow down once that is long ago.
+    @ObservationIgnored private var lastActivityAt: Date?
+    /// Whether the booked poll is at the slow pace, so the log can say when the pace changes.
+    @ObservationIgnored private var pollsSlowed = false
     @ObservationIgnored private var retryWork: ScheduledWork?
     @ObservationIgnored private var authWork: ScheduledWork?
     @ObservationIgnored private var wakeWork: ScheduledWork?
@@ -187,13 +199,41 @@ final class UsageStore {
         scheduleNextPoll()
     }
 
-    /// The next poll comes a full interval after now. Every success books it
-    /// too, so a popover open or a retry replaces a poll instead of adding one.
+    /// The next poll comes a full interval after now, or 15 minutes while it's quiet. Every
+    /// success books it too, so a popover open or a retry replaces a poll instead of adding one.
     private func scheduleNextPoll() {
         guard isPolling else { return }
+        let chosen = pollInterval
+        let delay = isQuiet ? max(chosen, .seconds(PollInterval.idleSeconds)) : chosen
+        if (delay > chosen) != pollsSlowed {
+            pollsSlowed = delay > chosen
+            let minutes = PollInterval.idleSeconds / 60
+            DiagnosticLog.shared.log(.api, pollsSlowed
+                ? "Nothing has moved for \(minutes) min; polling every \(minutes) min until it does"
+                : "Polling at the chosen interval again")
+        }
         pollWork?.cancel()
-        pollWork = dependencies.scheduler.schedule(after: pollInterval) { [weak self] in
+        pollWork = dependencies.scheduler.schedule(after: delay) { [weak self] in
             await self?.poll()
+        }
+    }
+
+    /// The last fetch worked, no reading has moved and nobody has asked for 15 minutes,
+    /// and no quota is waiting on its reset.
+    private var isQuiet: Bool {
+        let now = dependencies.now()
+        guard failure == nil, let lastActivityAt,
+              now.timeIntervalSince(lastActivityAt) >= TimeInterval(PollInterval.idleSeconds)
+        else { return false }
+        let lockedOut = snapshot?.bars.contains { $0.fraction >= 1 && ($0.resetsAt.map { $0 > now } ?? false) } ?? false
+        return !lockedOut
+    }
+
+    /// Someone asked for usage, so the slow pace ends now rather than at the next poll.
+    private func noteActivity() {
+        lastActivityAt = dependencies.now()
+        if pollsSlowed {
+            scheduleNextPoll()
         }
     }
 
@@ -241,11 +281,14 @@ final class UsageStore {
 
     // MARK: App Intents
 
-    /// What the App Intents ask for: the data on hand, fetched first when there
-    /// is none or when asked, with a fetch already under way awaited instead.
+    /// What the App Intents ask for: the data on hand, fetched first when there is none, when
+    /// asked or when the slow pace has let it age; a fetch already under way is awaited instead.
     func currentUsage(refreshFirst: Bool) async throws(UsageRequestError) -> UsageSnapshot {
         guard dependencies.defaults[SettingsKeys.hasCompletedOnboarding] else { throw .notSetUp }
-        if refreshFirst || snapshot == nil {
+        // At the slow pace the data on hand can be older than the interval the user chose.
+        let age = lastUpdated.map { dependencies.now().timeIntervalSince($0) } ?? 0
+        let agedWhileSlowed = pollsSlowed && age > pollInterval / .seconds(1)
+        if refreshFirst || snapshot == nil || agedWhileSlowed {
             if isRefreshing {
                 await waitForRefresh()
             } else {
@@ -272,6 +315,9 @@ final class UsageStore {
     /// Fetches usage unless a refresh is in flight, the popover debounce
     /// applies or a 429 cooldown is running.
     func refresh(trigger: Trigger = .manual) async {
+        if trigger.isAsking {
+            noteActivity()
+        }
         guard !isRefreshing else {
             if trigger == .postRefresh || trigger == .manual {
                 rerunRequested = true
@@ -427,13 +473,16 @@ final class UsageStore {
         retryWork = nil
         consecutiveTransientFailures = 0
         consecutiveRateLimits = 0
-        scheduleNextPoll()
 
         let snapshot = Self.buildSnapshot(from: response, fetchedAt: dependencies.now())
+        if self.snapshot.map({ !$0.hasSameReadings(as: snapshot) }) ?? true {
+            lastActivityAt = snapshot.fetchedAt
+        }
         self.snapshot = snapshot
         lastUpdated = snapshot.fetchedAt
         failure = nil
         rateLimitedUntil = nil
+        scheduleNextPoll()
         dependencies.notifier.authenticationRestored()
         dependencies.notifier.evaluateThresholds(snapshot: snapshot)
     }
