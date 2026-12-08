@@ -158,11 +158,33 @@ struct UsageStoreResetsTests {
         let store = harness.makeStore()
 
         await store.refresh(trigger: .manual)
+        #expect(store.networkRequestCount == 1)
+
+        harness.clock.advance(300)
+        await store.refresh(trigger: .manual)
 
         #expect(harness.resets.calls.isEmpty)
-        #expect(store.networkRequestCount == 1)
         #expect(harness.notifier.evaluatedResets.isEmpty)
         #expect(harness.notifier.stoppedResetChecks == 1)
+    }
+
+    @Test("a 429 while the checks are stopped doesn't hold back the first check after switching back on")
+    func holdDoesNotOutliveStoppedChecks() async {
+        let harness = StoreHarness()
+        switchResetsOff(harness.defaults)
+        harness.fetcher.responses = [.success(.sample()), .failure(.rateLimited(retryAfter: nil)), .success(.sample())]
+        let store = harness.makeStore()
+        await store.refresh(trigger: .manual)
+        harness.clock.advance(300)
+        await store.refresh(trigger: .manual)
+        harness.clock.advance(300)
+        await store.refresh(trigger: .manual)
+
+        harness.defaults.set(true, forKey: SettingsKeys.notifyNewReset.name)
+        harness.clock.advance(3600)
+        await store.refresh(trigger: .manual)
+
+        #expect(harness.resets.calls.count == 1)
     }
 
     @Test("one thing that still wants the resets is enough to ask", arguments: [

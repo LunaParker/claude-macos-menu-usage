@@ -209,7 +209,7 @@ final class UsageStore {
     private func scheduleNextPoll() {
         guard isPolling else { return }
         let chosen = pollInterval
-        let delay = isQuiet ? max(chosen, .seconds(PollInterval.idleSeconds)) : chosen
+        let delay = isQuiet ? quietDelay(chosen: chosen) : chosen
         if (delay > chosen) != pollsSlowed {
             pollsSlowed = delay > chosen
             let minutes = PollInterval.idleSeconds / 60
@@ -223,15 +223,20 @@ final class UsageStore {
         }
     }
 
-    /// The last fetch worked, no reading has moved and nobody has asked for 15 minutes,
-    /// and no quota is waiting on its reset.
+    /// The last fetch worked, and no reading has moved and nobody has asked for 15 minutes.
     private var isQuiet: Bool {
+        guard failure == nil, let lastActivityAt else { return false }
+        return dependencies.now().timeIntervalSince(lastActivityAt) >= TimeInterval(PollInterval.idleSeconds)
+    }
+
+    /// 15 minutes, but never past a minute after a used-up quota resets, so the countdown
+    /// and the reset alert see it; never sooner than the chosen interval.
+    private func quietDelay(chosen: Duration) -> Duration {
+        let slow = max(chosen, .seconds(PollInterval.idleSeconds))
         let now = dependencies.now()
-        guard failure == nil, let lastActivityAt,
-              now.timeIntervalSince(lastActivityAt) >= TimeInterval(PollInterval.idleSeconds)
-        else { return false }
-        let lockedOut = snapshot?.bars.contains { $0.fraction >= 1 && ($0.resetsAt.map { $0 > now } ?? false) } ?? false
-        return !lockedOut
+        let resets = snapshot?.bars.filter { $0.fraction >= 1 }.compactMap(\.resetsAt).filter { $0 > now }
+        guard let soonest = resets?.min() else { return slow }
+        return min(slow, max(chosen, .seconds(soonest.timeIntervalSince(now) + 60)))
     }
 
     /// Someone asked for usage, so the slow pace ends now rather than at the next poll.
@@ -499,6 +504,8 @@ final class UsageStore {
     private func refreshResets(previous: UsageSnapshot?, accessToken: String) async {
         guard let current = snapshot else { return }
         guard limitResetsWanted else {
+            // Nothing is sent, so this success uses up a 429's hold.
+            resetsHeldAfterRateLimit = false
             stopResetChecks()
             return
         }

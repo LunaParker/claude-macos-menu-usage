@@ -109,20 +109,52 @@ struct UsageStoreAdaptivePollingTests {
         #expect(harness.scheduler.pendingDelays == [.seconds(300)])
     }
 
-    @Test("a quota that is used up and waiting on its reset keeps the chosen interval")
-    func lockoutKeepsInterval() async {
-        let harness = StoreHarness()
-        let store = harness.makeStore()
-        harness.fetcher.responses = [.success(UsageResponse(
-            fiveHour: UsageWindow(utilization: 100, resetsAt: harness.clock.now.addingTimeInterval(3 * 3600)),
-            sevenDay: UsageWindow(utilization: 40, resetsAt: nil),
+    /// Session and weekly readings, each with its reset that many seconds from the harness's start.
+    private func usage(session: Double, sessionResetIn: TimeInterval?, weekly: Double, weeklyResetIn: TimeInterval?, from start: Date) -> UsageResponse {
+        UsageResponse(
+            fiveHour: UsageWindow(utilization: session, resetsAt: sessionResetIn.map { start.addingTimeInterval($0) }),
+            sevenDay: UsageWindow(utilization: weekly, resetsAt: weeklyResetIn.map { start.addingTimeInterval($0) }),
             limits: nil,
             extraUsage: nil
-        ))]
+        )
+    }
+
+    @Test("a used-up quota whose reset is far off, or unknown, slows like any other", arguments: [3 * 86_400.0, nil])
+    func lockoutStillSlows(resetIn: TimeInterval?) async {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        harness.fetcher.responses = [.success(usage(session: 40, sessionResetIn: 1200, weekly: 100, weeklyResetIn: resetIn, from: harness.clock.now))]
 
         await pollUnchanged(harness, store, for: 900)
 
-        #expect(harness.fetcher.tokens.count == 4)
+        #expect(harness.scheduler.pendingDelays == [.seconds(900)])
+    }
+
+    @Test("while slowed, the poll after the soonest used-up quota resets lands a minute after it")
+    func slowPollLandsAfterReset() async {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        harness.fetcher.responses = [.success(usage(session: 100, sessionResetIn: 1500, weekly: 100, weeklyResetIn: 3 * 86_400, from: harness.clock.now))]
+
+        await pollUnchanged(harness, store, for: 900)
+        // 900 s in: the session resets in 600 s.
+        #expect(harness.scheduler.pendingDelays == [.seconds(660)])
+
+        harness.clock.advance(660)
+        await harness.scheduler.runDue()
+        // Its reset has passed; only the weekly one, days away, is left.
+        #expect(harness.fetcher.tokens.count == 5)
+        #expect(harness.scheduler.pendingDelays == [.seconds(900)])
+    }
+
+    @Test("a reset coming up sooner than the chosen interval doesn't bring a poll forward")
+    func resetNeverShortensTheChosenInterval() async {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        harness.fetcher.responses = [.success(usage(session: 100, sessionResetIn: 1000, weekly: 40, weeklyResetIn: nil, from: harness.clock.now))]
+
+        await pollUnchanged(harness, store, for: 900)
+
         #expect(harness.scheduler.pendingDelays == [.seconds(300)])
     }
 
@@ -145,14 +177,58 @@ struct UsageStoreAdaptivePollingTests {
         let store = harness.makeStore()
         await pollUnchanged(harness, store, for: 900)
 
-        harness.clock.advance(200)
+        harness.clock.advance(300)
         _ = try await store.currentUsage(refreshFirst: false)
         #expect(harness.fetcher.tokens.count == 4)
 
-        harness.clock.advance(200)
+        harness.clock.advance(1)
         _ = try await store.currentUsage(refreshFirst: false)
         #expect(harness.fetcher.tokens.count == 5)
         #expect(harness.scheduler.pendingDelays == [.seconds(300)])
+    }
+
+    @Test("outside the slow pace, Get Claude Usage answers from the data on hand, however old")
+    func intentKeepsDataOnHandWhenNotSlowed() async throws {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        harness.fetcher.responses = [.success(.sample()), .failure(.http(503))]
+        await store.refresh(trigger: .poll)
+        harness.clock.advance(300)
+        await store.refresh(trigger: .poll)
+
+        harness.clock.advance(100)
+        _ = try await store.currentUsage(refreshFirst: false)
+
+        #expect(harness.fetcher.tokens.count == 2)
+    }
+
+    @Test("a retry whose success shows a moved reading brings the chosen interval back")
+    func retrySeesChange() async {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        await pollUnchanged(harness, store, for: 900)
+
+        harness.fetcher.responses = [.success(.sample(weekly: 11))]
+        harness.clock.advance(120)
+        await store.refresh(trigger: .retry)
+
+        #expect(harness.scheduler.pendingDelays == [.seconds(300)])
+    }
+
+    @Test("a quick retry that succeeds with nothing moved goes back to the slow pace")
+    func retryAfterFailureSlowsAgain() async {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        await pollUnchanged(harness, store, for: 900)
+
+        harness.fetcher.responses = [.failure(.http(503)), .success(.sample())]
+        harness.clock.advance(900)
+        await harness.scheduler.runDue()
+        #expect(harness.scheduler.pendingDelays == [.seconds(30), .seconds(300)])
+
+        harness.clock.advance(30)
+        await harness.scheduler.runDue()
+        #expect(harness.scheduler.pendingDelays == [.seconds(900)])
     }
 }
 
