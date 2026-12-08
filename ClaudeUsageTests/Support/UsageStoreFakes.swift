@@ -170,7 +170,8 @@ final class ManualScheduler: Scheduler {
     func runPending() async {
         let due = items.filter { !$0.cancelled }
         items.removeAll()
-        for item in due {
+        // Earlier work in the batch can cancel later work, as on the live scheduler.
+        for item in due where !item.cancelled {
             await item.work()
         }
     }
@@ -180,7 +181,7 @@ final class ManualScheduler: Scheduler {
         let now = now()
         let due = items.filter { !$0.cancelled && $0.dueAt <= now }
         items.removeAll { $0.cancelled || $0.dueAt <= now }
-        for item in due {
+        for item in due where !item.cancelled {
             await item.work()
         }
     }
