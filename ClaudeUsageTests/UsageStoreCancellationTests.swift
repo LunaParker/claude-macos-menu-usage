@@ -2,9 +2,8 @@
 //  UsageStoreCancellationTests.swift
 //  ClaudeUsageTests
 //
-//  Cancelling the task that runs a refresh (a Shortcut stopped mid-run)
-//  must not read as the network failing, and a refresh that succeeds must
-//  not cancel the scheduled task it is running in.
+//  A request cancelled with its caller (a stopped Shortcut) isn't a network
+//  failure, and a refresh that succeeds doesn't cancel the task it runs in.
 //
 
 import Foundation

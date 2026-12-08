@@ -3,8 +3,7 @@
 //  ClaudeUsageTests
 //
 //  The live scheduler's cancellation: a booking can be cancelled while it
-//  waits, but work that has started runs on, because a refresh that succeeds
-//  cancels the retry or post-refresh booking it may be running in.
+//  waits, but work that has started runs on.
 //
 
 import Foundation
