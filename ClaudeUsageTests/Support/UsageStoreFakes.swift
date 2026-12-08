@@ -127,11 +127,13 @@ final class FakeNotifier: UsageNotifying {
     private(set) var restored = 0
     private(set) var evaluated: [UsageSnapshot] = []
     private(set) var evaluatedResets: [LimitResets] = []
+    private(set) var stoppedResetChecks = 0
 
     func authenticationLost() { lost += 1 }
     func authenticationRestored() { restored += 1 }
     func evaluateThresholds(snapshot: UsageSnapshot) { evaluated.append(snapshot) }
     func evaluateResets(snapshot: UsageSnapshot, resets: LimitResets) { evaluatedResets.append(resets) }
+    func resetChecksStopped() { stoppedResetChecks += 1 }
 }
 
 /// Holds scheduled work until the test runs it, all at once or by the clock.

@@ -233,6 +233,15 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate, Usa
         }
     }
 
+    /// The limit resets are no longer checked, so the next check starts a new baseline.
+    func resetChecksStopped() {
+        let before = resetAlerts
+        resetAlerts.forgetSeenGrants()
+        if resetAlerts != before {
+            resetAlerts.save(to: defaults)
+        }
+    }
+
     // MARK: - Test
 
     /// Sends a test notification so the user can verify delivery works.
@@ -308,4 +317,5 @@ protocol UsageNotifying: AnyObject {
     func authenticationRestored()
     func evaluateThresholds(snapshot: UsageSnapshot)
     func evaluateResets(snapshot: UsageSnapshot, resets: LimitResets)
+    func resetChecksStopped()
 }

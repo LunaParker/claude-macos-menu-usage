@@ -129,6 +129,8 @@ final class UsageStore {
     @ObservationIgnored private var resetsHeldAfterRateLimit = false
     /// A due resets check that the hold put off; the success after it makes it.
     @ObservationIgnored private var resetsCheckOwed = false
+    /// True while nothing wants the resets, so they aren't checked.
+    @ObservationIgnored private var resetChecksAreStopped = false
 
     /// A post-refresh check or manual retry that arrived mid-refresh runs once that ends.
     @ObservationIgnored private var rerunRequested = false
@@ -143,6 +145,9 @@ final class UsageStore {
     /// Claude Code replaces its token 5 minutes before expiry, so inside this
     /// margin every request re-reads the Keychain instead of trusting the cache.
     private let tokenRereadMargin: TimeInterval = 10 * 60
+
+    /// `limitResetsUnavailableReason` while nothing wants the resets.
+    static let resetsSwitchedOffReason = "hidden, with every reset alert off"
 
     /// Popover opens and wakes within this long of a success show the existing snapshot.
     private let popoverDebounceInterval: TimeInterval = 60
@@ -493,6 +498,14 @@ final class UsageStore {
     /// hands them to the notifier. Its failures never touch the bars or `failure`.
     private func refreshResets(previous: UsageSnapshot?, accessToken: String) async {
         guard let current = snapshot else { return }
+        guard limitResetsWanted else {
+            stopResetChecks()
+            return
+        }
+        if resetChecksAreStopped {
+            resetChecksAreStopped = false
+            limitResetsUnavailableReason = nil
+        }
         let due = ResetsRefreshPolicy.isDue(lastAttempt: resetsLastAttemptAt, previous: previous, current: current, now: dependencies.now())
         if resetsHeldAfterRateLimit {
             resetsHeldAfterRateLimit = false
@@ -510,6 +523,27 @@ final class UsageStore {
         let simulate = dependencies.defaults[SettingsKeys.simulateLimitReset]
         let shown = LimitResets.displayed(limitResets, simulate: simulate, now: dependencies.now()) ?? LimitResets(grants: [])
         dependencies.notifier.evaluateResets(snapshot: snapshot, resets: shown)
+    }
+
+    /// The popover shows resets or a reset alert is on; otherwise nothing would use the answer.
+    private var limitResetsWanted: Bool {
+        let defaults = dependencies.defaults
+        return defaults[SettingsKeys.showLimitResets] != .never
+            || defaults[SettingsKeys.notifyResetAtLimit]
+            || defaults[SettingsKeys.notifyResetExpiring]
+            || defaults[SettingsKeys.notifyNewReset]
+    }
+
+    /// Drops what the last check found, so switching resets back on starts afresh.
+    private func stopResetChecks() {
+        guard !resetChecksAreStopped else { return }
+        resetChecksAreStopped = true
+        DiagnosticLog.shared.log(.api, "Limit resets not checked: hidden in the popover and every reset alert is off")
+        limitResets = nil
+        limitResetsCheckedAt = nil
+        limitResetsUnavailableReason = Self.resetsSwitchedOffReason
+        resetsLastAttemptAt = nil
+        dependencies.notifier.resetChecksStopped()
     }
 
     private func fetchResets(accessToken: String) async {
