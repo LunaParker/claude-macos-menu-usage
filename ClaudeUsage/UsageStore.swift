@@ -385,8 +385,8 @@ final class UsageStore {
             }
             handleUnusableToken()
         } catch UsageAPIError.transport(let error) {
-            // The caller's task was cancelled (a poll-interval change, a stopped
-            // Shortcut): nothing about the network failed.
+            // The caller's task was cancelled (a stopped Shortcut): nothing about
+            // the network failed.
             if (error as? URLError)?.code == .cancelled {
                 DiagnosticLog.shared.log(.api, "Request cancelled")
                 return

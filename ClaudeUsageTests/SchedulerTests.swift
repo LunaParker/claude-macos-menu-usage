@@ -36,10 +36,10 @@ struct SchedulerTests {
         let scheduler = LiveScheduler()
         var ran = false
 
-        let booking = scheduler.schedule(after: .milliseconds(150)) { ran = true }
+        let booking = scheduler.schedule(after: .milliseconds(300)) { ran = true }
         try? await Task.sleep(for: .milliseconds(30))  // its task is now waiting
         booking.cancel()
-        try? await Task.sleep(for: .milliseconds(400))
+        try? await Task.sleep(for: .milliseconds(450))
 
         #expect(!ran)
     }

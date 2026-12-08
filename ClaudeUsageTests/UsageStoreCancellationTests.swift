@@ -60,6 +60,24 @@ struct UsageStoreCancellationTests {
         #expect(store.limitResetsCheckedAt != nil)
     }
 
+    /// The rerun happens inside the retry's booking, after the retry's own
+    /// success has cancelled it.
+    @Test("a manual retry that arrives during a quick retry still fetches once it ends")
+    func rerunAfterQuickRetryStillFetches() async {
+        let harness = StoreHarness()
+        harness.fetcher.responses = [.failure(.http(503)), .success(.sample())]
+        harness.fetcher.delay = .milliseconds(100)
+        let store = harness.makeStore(scheduler: FastLiveScheduler())
+        await store.refresh(trigger: .poll)
+
+        await settle { store.isRefreshing }  // the quick retry is in flight
+        await store.refresh(trigger: .manual)  // queued as a rerun
+        await settle { harness.notifier.evaluated.count == 2 }
+
+        #expect(harness.notifier.evaluated.count == 2)
+        #expect(harness.fetcher.tokens.count == 3)
+    }
+
     /// Waits up to two seconds for work the live scheduler runs on its own.
     private func settle(until done: () -> Bool) async {
         for _ in 0..<200 where !done() {
