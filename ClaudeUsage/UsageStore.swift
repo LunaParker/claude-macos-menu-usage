@@ -113,7 +113,7 @@ final class UsageStore {
     /// Cooldowns started since the last success; each one doubles the next.
     @ObservationIgnored private var consecutiveRateLimits = 0
     @ObservationIgnored private var resetsLastAttemptAt: Date?
-    /// Set by a 429: the next success leaves the optional resets request out.
+    /// Set when a cooldown starts: the next success leaves the optional resets request out.
     @ObservationIgnored private var resetsHeldAfterRateLimit = false
     /// A due resets check that the hold put off; the success after it makes it.
     @ObservationIgnored private var resetsCheckOwed = false

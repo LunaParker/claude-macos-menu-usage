@@ -2,9 +2,8 @@
 //  UsageStoreRateLimitTests.swift
 //  ClaudeUsageTests
 //
-//  Repeated 429s. On 2026-12-05 five of them carried Retry-After: 0: the
-//  request sent the moment a flat 300 s cooldown ended drew another, and so
-//  did the resets request sent right behind the first good poll.
+//  Repeated 429s: each cooldown doubles the next, and the first success
+//  after one leaves the limit resets alone.
 //
 
 import Foundation
@@ -70,7 +69,7 @@ struct UsageStoreRateLimitTests {
         #expect(harness.resets.calls.count == 1)
     }
 
-    @Test("a check the 429 put off is made at the next success, though nothing else makes it due")
+    @Test("a check the 429 put off is made at the next success, once, though nothing else makes it due")
     func putOffCheckIsStillOwed() async {
         let harness = StoreHarness()
         let store = harness.makeStore()
@@ -90,5 +89,28 @@ struct UsageStoreRateLimitTests {
         harness.clock.advance(300)
         await store.refresh()
         #expect(harness.resets.calls.count == 2)
+
+        harness.clock.advance(300)
+        await store.refresh()
+        #expect(harness.resets.calls.count == 2)
+    }
+
+    @Test("when no check was due on the first success after a 429, none is owed")
+    func nothingOwedWhenNothingWasDue() async {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        harness.fetcher.responses = [.success(.sample()), .failure(.rateLimited(retryAfter: nil)), .success(.sample())]
+        await store.refresh()
+        harness.clock.advance(300)
+        await store.refresh()
+
+        // Ten minutes after the only check, with no bar changed: nothing is due here.
+        harness.clock.advance(300)
+        await store.refresh()
+        harness.clock.advance(300)
+        await store.refresh()
+
+        #expect(harness.fetcher.tokens.count == 4)
+        #expect(harness.resets.calls.count == 1)
     }
 }
