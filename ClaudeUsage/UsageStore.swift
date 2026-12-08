@@ -175,7 +175,7 @@ final class UsageStore {
     }
 
     private func poll() async {
-        // This booking has fired; cancelling it now would cancel the poll itself.
+        // This booking has fired; nothing is left to cancel.
         pollWork = nil
         await refresh(trigger: .poll)
         scheduleNextPoll()
@@ -385,8 +385,8 @@ final class UsageStore {
             }
             handleUnusableToken()
         } catch UsageAPIError.transport(let error) {
-            // The caller's task was cancelled (a poll-interval change, a stopped
-            // Shortcut): nothing about the network failed.
+            // The caller's task was cancelled (a stopped Shortcut): nothing about
+            // the network failed.
             if (error as? URLError)?.code == .cancelled {
                 DiagnosticLog.shared.log(.api, "Request cancelled")
                 return

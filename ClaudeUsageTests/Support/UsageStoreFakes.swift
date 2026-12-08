@@ -61,6 +61,8 @@ final class FakeResetsFetcher: LimitResetsFetching {
 
     func fetchResets(accessToken: String, cliVersion: String) async throws -> LimitResetsBlock? {
         calls.append((accessToken, cliVersion))
+        // Like URLSession: a request made in a cancelled task fails at once.
+        if Task.isCancelled { throw UsageAPIError.transport(URLError(.cancelled)) }
         let next = responses.count > 1 ? responses.removeFirst() : responses[0]
         return try next.get()
     }
@@ -179,6 +181,16 @@ final class ManualScheduler: Scheduler {
         for item in due {
             await item.work()
         }
+    }
+}
+
+/// The real scheduler with every delay shrunk a thousandfold, for tests about
+/// what cancelling a booking does to the task running its work.
+final class FastLiveScheduler: Scheduler {
+    private let live = LiveScheduler()
+
+    func schedule(after delay: Duration, _ work: @escaping @MainActor () async -> Void) -> ScheduledWork {
+        live.schedule(after: delay / 1000, work)
     }
 }
 
