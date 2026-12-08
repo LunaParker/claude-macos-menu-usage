@@ -152,7 +152,7 @@ nonisolated enum ResetVisibility: String, CaseIterable, Sendable {
         case .always: return "Every reset Anthropic has given you and when it expires. \(using)"
         case .nearLimit: return "A reset appears once a limit it clears is 75% used. \(using)"
         case .atLimit: return "A reset appears only while a limit it clears is used up. \(using)"
-        case .never: return "The popover never shows resets. Reset notifications have their own switches on the Notifications tab."
+        case .never: return "The popover never shows resets. Reset notifications have their own switches on the Notifications tab; with those off too, the app stops checking for resets."
         }
     }
 

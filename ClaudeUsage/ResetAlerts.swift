@@ -96,6 +96,13 @@ nonisolated struct ResetAlerts: Codable, Equatable, Sendable {
     }
 }
 
+nonisolated extension ResetAlerts {
+    /// Makes the next check record the resets held without announcing any as new.
+    mutating func forgetSeenGrants() {
+        seenGrants = nil
+    }
+}
+
 // MARK: - Persistence
 
 nonisolated extension ResetAlerts {

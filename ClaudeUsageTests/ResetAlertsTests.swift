@@ -207,4 +207,55 @@ struct ResetAlertsTests {
         defaults.set(false, forKey: SettingsKeys.notifyForWeekly.name)
         #expect(ResetAlerts.Preferences(defaults: defaults) == ResetAlerts.Preferences(atLimit: false, expiring: true, newReset: true, watched: [.session, .scopedWeekly]))
     }
+
+    // MARK: Checks stopped
+
+    @Test("after the checks stop, the next one only records the resets held, new ones included")
+    func stoppingStartsANewBaseline() {
+        var alerts = ResetAlerts()
+        _ = evaluate(&alerts, LimitResets(grants: [F.weekly]))
+
+        alerts.forgetSeenGrants()
+
+        #expect(evaluate(&alerts, F.all).isEmpty)
+        #expect(evaluate(&alerts, F.all).isEmpty)
+    }
+
+    @Test("stopping the checks doesn't repeat an expiry that was already announced")
+    func stoppingKeepsAnnouncedExpiries() {
+        var alerts = ResetAlerts()
+        _ = evaluate(&alerts)
+        // Dec 7, 2026 6:00 PM in Toronto: 2 days 23 hours before the weekly reset expires.
+        let soon = Date(timeIntervalSince1970: 1_796_684_400)
+        #expect(evaluate(&alerts, now: soon).count == 1)
+
+        alerts.forgetSeenGrants()
+
+        #expect(evaluate(&alerts, now: soon.addingTimeInterval(3600)).isEmpty)
+    }
+}
+
+@Suite("NotificationManager and stopped reset checks")
+struct NotificationManagerResetChecksTests {
+    typealias F = ResetFixtures
+
+    @Test("when the reset checks stop, the saved alert state forgets which resets it had seen")
+    func stoppingIsSaved() {
+        let defaults = TestDefaults.make()
+        var alerts = ResetAlerts()
+        _ = alerts.evaluate(
+            resets: F.all,
+            snapshot: F.snapshot(weekly: 0.4, fable: 0.1),
+            preferences: ResetAlerts.Preferences(defaults: defaults),
+            canDeliver: true,
+            now: F.now
+        )
+        alerts.save(to: defaults)
+        #expect(ResetAlerts.load(from: defaults).seenGrants?.count == 3)
+        let manager = NotificationManager(defaults: defaults)
+
+        manager.resetChecksStopped()
+
+        #expect(ResetAlerts.load(from: defaults).seenGrants == nil)
+    }
 }

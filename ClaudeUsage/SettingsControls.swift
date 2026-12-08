@@ -44,7 +44,7 @@ struct PollIntervalSlider: View {
             .labelsHidden()
             .accessibilityLabel("Refresh interval")
             .accessibilityValue(label)
-            Text("Usage is fetched in the background at this pace, and opening the popover fetches too and restarts the countdown. Anthropic rate-limits checks more often than every 5 minutes.")
+            Text("Usage is fetched in the background at this pace, slowing to every 15 minutes while it isn’t changing. Opening the popover fetches too and restarts the countdown. Anthropic rate-limits checks more often than every 5 minutes.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

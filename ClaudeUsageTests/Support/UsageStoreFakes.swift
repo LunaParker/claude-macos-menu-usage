@@ -127,11 +127,13 @@ final class FakeNotifier: UsageNotifying {
     private(set) var restored = 0
     private(set) var evaluated: [UsageSnapshot] = []
     private(set) var evaluatedResets: [LimitResets] = []
+    private(set) var stoppedResetChecks = 0
 
     func authenticationLost() { lost += 1 }
     func authenticationRestored() { restored += 1 }
     func evaluateThresholds(snapshot: UsageSnapshot) { evaluated.append(snapshot) }
     func evaluateResets(snapshot: UsageSnapshot, resets: LimitResets) { evaluatedResets.append(resets) }
+    func resetChecksStopped() { stoppedResetChecks += 1 }
 }
 
 /// Holds scheduled work until the test runs it, all at once or by the clock.
@@ -168,7 +170,8 @@ final class ManualScheduler: Scheduler {
     func runPending() async {
         let due = items.filter { !$0.cancelled }
         items.removeAll()
-        for item in due {
+        // Earlier work in the batch can cancel later work, as on the live scheduler.
+        for item in due where !item.cancelled {
             await item.work()
         }
     }
@@ -178,7 +181,7 @@ final class ManualScheduler: Scheduler {
         let now = now()
         let due = items.filter { !$0.cancelled && $0.dueAt <= now }
         items.removeAll { $0.cancelled || $0.dueAt <= now }
-        for item in due {
+        for item in due where !item.cancelled {
             await item.work()
         }
     }

@@ -542,7 +542,9 @@ private struct DeveloperSettingsView: View {
 
     @ViewBuilder
     private var limitResetsStatus: some View {
-        if let reason = usage.limitResetsUnavailableReason {
+        if usage.limitResetsUnavailableReason == UsageStore.resetsSwitchedOffReason {
+            Text("Not checked: hidden in the popover, and every reset alert is off")
+        } else if let reason = usage.limitResetsUnavailableReason {
             Text("Not offered (\(reason))")
         } else if let resets = usage.limitResets, let checked = usage.limitResetsCheckedAt {
             let held = resets.grants.reduce(0) { $0 + $1.count }
