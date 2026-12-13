@@ -177,6 +177,24 @@ struct UsageStoreAdaptivePollingTests {
         #expect(zip(times.dropFirst(), times).allSatisfy { $0 - $1 >= TimeInterval(interval) })
     }
 
+    @Test("the log says once when the quiet pace starts and once when it ends, however a reset times the polls between")
+    func paceLinesFollowTheQuietSpell() async {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        harness.fetcher.responses = [.success(usage(session: 40, sessionResetIn: nil, weekly: 100, weeklyResetIn: 1860, from: harness.clock.now))]
+
+        // Quiet from 900 s: booked 720, then 300 (the chosen interval) to land at the reset, then 900.
+        _ = await pollTimes(harness, store, until: 1920)
+        harness.fetcher.responses = [.success(.sample(weekly: 0))]
+        harness.clock.advance(900)
+        await harness.scheduler.runDue()
+
+        let pace = harness.logged.compactMap { line in
+            line.hasPrefix("Nothing has moved") ? "slowed" : line == "Polling at the chosen interval again" ? "chosen" : nil
+        }
+        #expect(pace == ["slowed", "chosen"])
+    }
+
     @Test("the quiet booking leaves a span that gaps of the chosen interval to 15 minutes fill exactly", arguments: [
         // (chosen, seconds to a minute after the reset, booked delay)
         (300, nil, 900),
