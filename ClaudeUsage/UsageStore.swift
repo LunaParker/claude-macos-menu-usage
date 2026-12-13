@@ -229,14 +229,24 @@ final class UsageStore {
         return dependencies.now().timeIntervalSince(lastActivityAt) >= TimeInterval(PollInterval.idleSeconds)
     }
 
-    /// 15 minutes, but never past a minute after a used-up quota resets, so the countdown
-    /// and the reset alert see it; never sooner than the chosen interval.
+    /// 15 minutes, timed so a poll lands a minute after a used-up quota resets, so the
+    /// countdown and the reset alert see it; never sooner than the chosen interval.
     private func quietDelay(chosen: Duration) -> Duration {
-        let slow = max(chosen, .seconds(PollInterval.idleSeconds))
         let now = dependencies.now()
         let resets = snapshot?.bars.filter { $0.fraction >= 1 }.compactMap(\.resetsAt).filter { $0 > now }
-        guard let soonest = resets?.min() else { return slow }
-        return min(slow, max(chosen, .seconds(soonest.timeIntervalSince(now) + 60)))
+        let target = resets?.min().map { Duration.seconds($0.timeIntervalSince(now) + 60) }
+        return Self.quietDelay(chosen: chosen, target: target)
+    }
+
+    /// The quiet booking: 15 minutes, or what lets later polls land exactly on `target` with
+    /// every gap from the chosen interval to 15 minutes. With no such split, the chosen interval.
+    static func quietDelay(chosen: Duration, target: Duration?) -> Duration {
+        let slow = max(chosen, .seconds(PollInterval.idleSeconds))
+        guard let target else { return slow }
+        if target <= slow { return max(chosen, target) }
+        // k gaps fill any span from k·chosen to k·slow: leave the shortest one past target − slow.
+        let left = max(target - slow, chosen * Int(((target - slow) / slow).rounded(.up)))
+        return left <= target - chosen ? target - left : chosen
     }
 
     /// Someone asked for usage, so the slow pace ends now rather than at the next poll.
