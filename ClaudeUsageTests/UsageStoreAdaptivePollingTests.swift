@@ -147,6 +147,70 @@ struct UsageStoreAdaptivePollingTests {
         #expect(harness.scheduler.pendingDelays == [.seconds(900)])
     }
 
+    /// Polls from the start, running each booking when it falls due, until `end` seconds have
+    /// passed; returns when each fetch went out, in seconds from the start.
+    private func pollTimes(_ harness: StoreHarness, _ store: UsageStore, until end: TimeInterval) async -> [TimeInterval] {
+        let start = harness.clock.now
+        var times: [TimeInterval] = []
+        store.startPolling()
+        while true {
+            let fetches = harness.fetcher.tokens.count
+            await harness.scheduler.runDue()
+            let elapsed = harness.clock.now.timeIntervalSince(start)
+            if harness.fetcher.tokens.count > fetches { times.append(elapsed) }
+            guard elapsed < end, let next = harness.scheduler.pendingDelays.first else { return times }
+            harness.clock.advance(next / .seconds(1))
+        }
+    }
+
+    @Test("at the slow pace, the first poll after a used-up quota resets lands a minute after it, and no gap is shorter than the chosen interval",
+          arguments: [(300, 1860.0), (600, 3120.0), (300, 259_260.0), (600, 259_500.0)])
+    func firstPollAfterResetIsOnTime(interval: Int, resetIn: TimeInterval) async {
+        let harness = StoreHarness()
+        harness.defaults.set(interval, forKey: SettingsKeys.pollIntervalSeconds.name)
+        let store = harness.makeStore()
+        harness.fetcher.responses = [.success(usage(session: 40, sessionResetIn: nil, weekly: 100, weeklyResetIn: resetIn, from: harness.clock.now))]
+
+        let times = await pollTimes(harness, store, until: resetIn + 60)
+
+        #expect(times.first { $0 > resetIn } == resetIn + 60)
+        #expect(zip(times.dropFirst(), times).allSatisfy { $0 - $1 >= TimeInterval(interval) })
+    }
+
+    @Test("the log says once when the quiet pace starts and once when it ends, however a reset times the polls between")
+    func paceLinesFollowTheQuietSpell() async {
+        let harness = StoreHarness()
+        let store = harness.makeStore()
+        harness.fetcher.responses = [.success(usage(session: 40, sessionResetIn: nil, weekly: 100, weeklyResetIn: 1860, from: harness.clock.now))]
+
+        // Quiet from 900 s: booked 720, then 300 (the chosen interval) to land at the reset, then 900.
+        _ = await pollTimes(harness, store, until: 1920)
+        harness.fetcher.responses = [.success(.sample(weekly: 0))]
+        harness.clock.advance(900)
+        await harness.scheduler.runDue()
+
+        let pace = harness.logged.compactMap { line in
+            line.hasPrefix("Nothing has moved") ? "slowed" : line == "Polling at the chosen interval again" ? "chosen" : nil
+        }
+        #expect(pace == ["slowed", "chosen"])
+    }
+
+    @Test("the quiet booking leaves a span that gaps of the chosen interval to 15 minutes fill exactly", arguments: [
+        // (chosen, seconds to a minute after the reset, booked delay)
+        (300, nil, 900),
+        (300, 200, 300),     // too close: the chosen interval still holds
+        (300, 600, 600),     // within 15 minutes: straight to it
+        (300, 1500, 900),    // leaves 600, one gap
+        (300, 1020, 720),    // 15 minutes would leave 120; leave 300 instead
+        (600, 1440, 840),    // leaves 600
+        (600, 1980, 780),    // 15 minutes would leave 1080, too long for one gap and too short for two
+        (600, 1020, 600),    // no split works; the soonest poll is the least late
+        (900, 1000, 900),    // a 15-minute interval never polls sooner
+    ] as [(Int, Int?, Int)])
+    func quietDelayRule(chosen: Int, target: Int?, booked: Int) {
+        #expect(UsageStore.quietDelay(chosen: .seconds(chosen), target: target.map { .seconds($0) }) == .seconds(booked))
+    }
+
     @Test("a reset coming up sooner than the chosen interval doesn't bring a poll forward")
     func resetNeverShortensTheChosenInterval() async {
         let harness = StoreHarness()

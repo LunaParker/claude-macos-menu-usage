@@ -26,6 +26,7 @@ final class UsageStore {
         var display: any DisplayState
         var now: () -> Date
         var defaults: UserDefaults
+        var log: (DiagnosticLog.Entry.Category, String) -> Void
 
         static func live(notifier: any UsageNotifying) -> Dependencies {
             Dependencies(
@@ -38,7 +39,8 @@ final class UsageStore {
                 scheduler: LiveScheduler(),
                 display: DisplaySleepMonitor(),
                 now: Date.init,
-                defaults: .standard
+                defaults: .standard,
+                log: { DiagnosticLog.shared.log($0, $1) }
             )
         }
     }
@@ -116,8 +118,10 @@ final class UsageStore {
     @ObservationIgnored private var isPolling = false
     /// When a reading last moved or someone last asked for usage; polls slow down once that is long ago.
     @ObservationIgnored private var lastActivityAt: Date?
-    /// Whether the booked poll is at the slow pace, so the log can say when the pace changes.
+    /// Whether the booked poll is further out than the chosen interval.
     @ObservationIgnored private var pollsSlowed = false
+    /// Whether the quiet pace is on, so the log can say when it starts and ends.
+    @ObservationIgnored private var atQuietPace = false
     @ObservationIgnored private var retryWork: ScheduledWork?
     @ObservationIgnored private var authWork: ScheduledWork?
     @ObservationIgnored private var wakeWork: ScheduledWork?
@@ -174,6 +178,10 @@ final class UsageStore {
         return min(doubling, pollInterval)
     }
 
+    private func log(_ category: DiagnosticLog.Entry.Category, _ message: String) {
+        dependencies.log(category, message)
+    }
+
     // MARK: Lifecycle
 
     /// Fetches now and keeps polling. A second call while polling is a no-op.
@@ -210,11 +218,13 @@ final class UsageStore {
         guard isPolling else { return }
         let chosen = pollInterval
         let delay = isQuiet ? quietDelay(chosen: chosen) : chosen
-        if (delay > chosen) != pollsSlowed {
-            pollsSlowed = delay > chosen
+        pollsSlowed = delay > chosen
+        let quietPace = isQuiet && chosen < .seconds(PollInterval.idleSeconds)
+        if quietPace != atQuietPace {
+            atQuietPace = quietPace
             let minutes = PollInterval.idleSeconds / 60
-            DiagnosticLog.shared.log(.api, pollsSlowed
-                ? "Nothing has moved for \(minutes) min; polling every \(minutes) min until it does"
+            log(.api, quietPace
+                ? "Nothing has moved for \(minutes) min; polling up to \(minutes) min apart until it does"
                 : "Polling at the chosen interval again")
         }
         pollWork?.cancel()
@@ -229,14 +239,24 @@ final class UsageStore {
         return dependencies.now().timeIntervalSince(lastActivityAt) >= TimeInterval(PollInterval.idleSeconds)
     }
 
-    /// 15 minutes, but never past a minute after a used-up quota resets, so the countdown
-    /// and the reset alert see it; never sooner than the chosen interval.
+    /// 15 minutes, timed so a poll lands a minute after a used-up quota resets, so the
+    /// countdown and the reset alert see it; never sooner than the chosen interval.
     private func quietDelay(chosen: Duration) -> Duration {
-        let slow = max(chosen, .seconds(PollInterval.idleSeconds))
         let now = dependencies.now()
         let resets = snapshot?.bars.filter { $0.fraction >= 1 }.compactMap(\.resetsAt).filter { $0 > now }
-        guard let soonest = resets?.min() else { return slow }
-        return min(slow, max(chosen, .seconds(soonest.timeIntervalSince(now) + 60)))
+        let target = resets?.min().map { Duration.seconds($0.timeIntervalSince(now) + 60) }
+        return Self.quietDelay(chosen: chosen, target: target)
+    }
+
+    /// The quiet booking: 15 minutes, or what lets later polls land exactly on `target` with
+    /// every gap from the chosen interval to 15 minutes. With no such split, the chosen interval.
+    static func quietDelay(chosen: Duration, target: Duration?) -> Duration {
+        let slow = max(chosen, .seconds(PollInterval.idleSeconds))
+        guard let target else { return slow }
+        if target <= slow { return max(chosen, target) }
+        // k gaps fill any span from k·chosen to k·slow: leave the shortest one past target − slow.
+        let left = max(target - slow, chosen * Int(((target - slow) / slow).rounded(.up)))
+        return left <= target - chosen ? target - left : chosen
     }
 
     /// Someone asked for usage, so the slow pace ends now rather than at the next poll.
@@ -342,12 +362,12 @@ final class UsageStore {
         let now = dependencies.now()
         if trigger == .popover || trigger == .wake,
            let lastUpdated, now.timeIntervalSince(lastUpdated) < popoverDebounceInterval {
-            DiagnosticLog.shared.log(.api, "Refresh skipped (\(trigger)): last success \(Int(now.timeIntervalSince(lastUpdated))) s ago")
+            log(.api, "Refresh skipped (\(trigger)): last success \(Int(now.timeIntervalSince(lastUpdated))) s ago")
             return
         }
         if let rateLimitedUntil, now < rateLimitedUntil {
             let minutes = Int((rateLimitedUntil.timeIntervalSince(now) / 60).rounded(.up))
-            DiagnosticLog.shared.log(.api, "Refresh skipped (\(trigger)): rate limited for another \(minutes) min")
+            log(.api, "Refresh skipped (\(trigger)): rate limited for another \(minutes) min")
             return
         }
 
@@ -377,7 +397,7 @@ final class UsageStore {
         }
 
         if credentials.isExpired {
-            DiagnosticLog.shared.log(.refresh, "Token expired")
+            log(.refresh, "Token expired")
             handleUnusableToken()
             return
         }
@@ -389,19 +409,19 @@ final class UsageStore {
         if let cached = cachedCredentials, !cached.isExpired {
             let left = cached.expirationDate.timeIntervalSince(dependencies.now())
             guard left <= tokenRereadMargin else {
-                DiagnosticLog.shared.log(.keychain, "Using cached credentials")
+                log(.keychain, "Using cached credentials")
                 return cached
             }
-            DiagnosticLog.shared.log(.keychain, "Token \(cached.fingerprint) expires within \(Int(tokenRereadMargin / 60)) min; re-reading the Keychain in case Claude Code replaced it")
+            log(.keychain, "Token \(cached.fingerprint) expires within \(Int(tokenRereadMargin / 60)) min; re-reading the Keychain in case Claude Code replaced it")
         } else {
-            DiagnosticLog.shared.log(.keychain, "Cache miss, loading from Keychain")
+            log(.keychain, "Cache miss, loading from Keychain")
         }
         let fresh = try await dependencies.credentials.load()
         cachedCredentials = fresh.credentials
         keychainReadMethod = fresh.method
         let fingerprint = fresh.credentials.fingerprint
         if let previous = lastTokenFingerprint, previous != fingerprint {
-            DiagnosticLog.shared.log(.keychain, "Keychain token changed: \(previous) → \(fingerprint)")
+            log(.keychain, "Keychain token changed: \(previous) → \(fingerprint)")
         }
         lastTokenFingerprint = fingerprint
         return fresh.credentials
@@ -419,17 +439,17 @@ final class UsageStore {
         networkRequestCount += 1
         lastNetworkAttemptAt = dependencies.now()
         let expiry = credentials.expirationDate.formatted(date: .omitted, time: .shortened)
-        DiagnosticLog.shared.log(.api, "Request #\(networkRequestCount) started (\(reason), token \(credentials.fingerprint), expires \(expiry))")
+        log(.api, "Request #\(networkRequestCount) started (\(reason), token \(credentials.fingerprint), expires \(expiry))")
 
         do {
             let response = try await dependencies.fetcher.fetch(accessToken: credentials.accessToken)
-            DiagnosticLog.shared.log(.api, "HTTP 200 — usage data received")
+            log(.api, "HTTP 200 — usage data received")
             let previous = snapshot
             succeeded(with: response)
             await refreshResets(previous: previous, accessToken: credentials.accessToken)
         } catch UsageAPIError.rateLimited(let retryAfter) {
             let hint = retryAfter.map { "Retry-After \(Int($0)) s" } ?? "no usable Retry-After"
-            DiagnosticLog.shared.log(.api, "HTTP 429 on token \(credentials.fingerprint) — \(hint)")
+            log(.api, "HTTP 429 on token \(credentials.fingerprint) — \(hint)")
             if retryOnRotation, let rotated = await rotatedAfterRejection(of: credentials) {
                 await fetchUsage(using: rotated, reason: "retry after 429", retryOnRotation: false)
                 return
@@ -437,13 +457,13 @@ final class UsageStore {
             consecutiveRateLimits += 1
             let backoff = rateLimitPolicy.cooldown(retryAfter: retryAfter, consecutive: consecutiveRateLimits)
             let run = consecutiveRateLimits > 1 ? " (\(consecutiveRateLimits) in a row)" : ""
-            DiagnosticLog.shared.log(.api, "Rate limited\(run); cooling down for \(Int(backoff)) s")
+            log(.api, "Rate limited\(run); cooling down for \(Int(backoff)) s")
             let until = dependencies.now().addingTimeInterval(backoff)
             rateLimitedUntil = until
             failure = .rateLimited(until: until)
             resetsHeldAfterRateLimit = true
         } catch UsageAPIError.unauthorized {
-            DiagnosticLog.shared.log(.api, "HTTP 401/403 — token \(credentials.fingerprint) rejected")
+            log(.api, "HTTP 401/403 — token \(credentials.fingerprint) rejected")
             cachedCredentials = nil
             if retryOnRotation, let rotated = await rotatedAfterRejection(of: credentials) {
                 await fetchUsage(using: rotated, reason: "retry after 401", retryOnRotation: false)
@@ -454,18 +474,18 @@ final class UsageStore {
             // The caller's task was cancelled (a stopped Shortcut): nothing about
             // the network failed.
             if (error as? URLError)?.code == .cancelled {
-                DiagnosticLog.shared.log(.api, "Request cancelled")
+                log(.api, "Request cancelled")
                 return
             }
-            DiagnosticLog.shared.log(.api, "API error: Network error: \(error.localizedDescription)")
+            log(.api, "API error: Network error: \(error.localizedDescription)")
             failedTransiently(.offline(error.localizedDescription))
         } catch UsageAPIError.http(let status) {
-            DiagnosticLog.shared.log(.api, "API error: HTTP \(status)")
+            log(.api, "API error: HTTP \(status)")
             failedTransiently(.server(status: status))
         } catch is CancellationError {
-            DiagnosticLog.shared.log(.api, "Request cancelled")
+            log(.api, "Request cancelled")
         } catch {
-            DiagnosticLog.shared.log(.api, "API error: \(error.localizedDescription)")
+            log(.api, "API error: \(error.localizedDescription)")
             failedTransiently(.unexpectedResponse)
         }
     }
@@ -474,7 +494,7 @@ final class UsageStore {
         if auth != .ok {
             // A refresh still running is detached, not killed: a SIGTERM mid-write
             // makes Claude Code move its credentials out of the Keychain.
-            DiagnosticLog.shared.log(.refresh, "Credentials work again, ending the refresh outage")
+            log(.refresh, "Credentials work again, ending the refresh outage")
             auth = .ok
             authWork?.cancel()
             authWork = nil
@@ -518,7 +538,7 @@ final class UsageStore {
             resetsHeldAfterRateLimit = false
             if due {
                 resetsCheckOwed = true
-                DiagnosticLog.shared.log(.api, "Limit resets check put off: first success after a 429")
+                log(.api, "Limit resets check put off: first success after a 429")
             }
         } else if due || resetsCheckOwed {
             resetsCheckOwed = false
@@ -545,7 +565,7 @@ final class UsageStore {
     private func stopResetChecks() {
         guard !resetChecksAreStopped else { return }
         resetChecksAreStopped = true
-        DiagnosticLog.shared.log(.api, "Limit resets not checked: hidden in the popover and every reset alert is off")
+        log(.api, "Limit resets not checked: hidden in the popover and every reset alert is off")
         limitResets = nil
         limitResetsCheckedAt = nil
         limitResetsUnavailableReason = Self.resetsSwitchedOffReason
@@ -555,7 +575,7 @@ final class UsageStore {
 
     private func fetchResets(accessToken: String) async {
         guard let version = await dependencies.cliVersion() else {
-            DiagnosticLog.shared.log(.api, "Limit resets not checked: claude version unknown")
+            log(.api, "Limit resets not checked: claude version unknown")
             limitResets = nil
             limitResetsUnavailableReason = "claude version unknown"
             limitResetsCheckedAt = dependencies.now()
@@ -563,7 +583,7 @@ final class UsageStore {
         }
         networkRequestCount += 1
         lastNetworkAttemptAt = dependencies.now()
-        DiagnosticLog.shared.log(.api, "Request #\(networkRequestCount) started (limit resets, claude \(version))")
+        log(.api, "Request #\(networkRequestCount) started (limit resets, claude \(version))")
         do {
             let block = try await dependencies.resets.fetchResets(accessToken: accessToken, cliVersion: version)
             let now = dependencies.now()
@@ -571,16 +591,16 @@ final class UsageStore {
                 let resets = LimitResets(block: block, now: now)
                 limitResets = resets
                 limitResetsUnavailableReason = nil
-                DiagnosticLog.shared.log(.api, "Limit resets: \(resets.grants.count) usable of \(block.grants.count) grants")
+                log(.api, "Limit resets: \(resets.grants.count) usable of \(block.grants.count) grants")
             } else {
                 let reason = block.map { $0.ineligibleReason ?? "not offered" } ?? "no resets in the response"
                 limitResets = nil
                 limitResetsUnavailableReason = reason
-                DiagnosticLog.shared.log(.api, "Limit resets not offered: \(reason)")
+                log(.api, "Limit resets not offered: \(reason)")
             }
             limitResetsCheckedAt = now
         } catch {
-            DiagnosticLog.shared.log(.api, "Limit resets request failed: \(error.localizedDescription)")
+            log(.api, "Limit resets request failed: \(error.localizedDescription)")
         }
     }
 
@@ -602,10 +622,10 @@ final class UsageStore {
             let found = reloaded.map {
                 $0.accessToken == rejected.accessToken ? "the same token \($0.fingerprint)" : "token \($0.fingerprint), already expired"
             } ?? "nothing readable"
-            DiagnosticLog.shared.log(.keychain, "Keychain holds \(found); not retrying")
+            log(.keychain, "Keychain holds \(found); not retrying")
             return nil
         }
-        DiagnosticLog.shared.log(.keychain, "Keychain holds a newer token \(rotated.fingerprint) — retrying silently")
+        log(.keychain, "Keychain holds a newer token \(rotated.fingerprint) — retrying silently")
         return rotated
     }
 
@@ -657,9 +677,9 @@ final class UsageStore {
 
     private func refreshExited(_ exit: ClaudeCLIRefresher.Exit) {
         let note = exit.cliNotFound ? " (claude isn't on the login shell's PATH)" : exit.wasKilled ? " (killed)" : ""
-        DiagnosticLog.shared.log(.refresh, "Process \(exit.pid) exited with code \(exit.status)\(note)")
+        log(.refresh, "Process \(exit.pid) exited with code \(exit.status)\(note)")
         guard case .refreshing(let attempt, let pid, let strategy) = auth, pid == exit.pid else {
-            DiagnosticLog.shared.log(.refresh, "No longer waiting on process \(exit.pid); ignoring its exit")
+            log(.refresh, "No longer waiting on process \(exit.pid); ignoring its exit")
             return
         }
 
@@ -686,7 +706,7 @@ final class UsageStore {
         let decision = RefreshPolicy.afterFailure(attempt: attempt, strategy: strategy)
         let until = dependencies.now().addingTimeInterval(decision.retryIn)
         auth = .waiting(failedAttempts: attempt, until: until)
-        DiagnosticLog.shared.log(.refresh, "Attempt \(attempt) didn't produce a working token; next attempt in \(Int(decision.retryIn)) s")
+        log(.refresh, "Attempt \(attempt) didn't produce a working token; next attempt in \(Int(decision.retryIn)) s")
         if decision.notify {
             failure = .signInExpired(nextAttempt: until)
             dependencies.notifier.authenticationLost()

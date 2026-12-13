@@ -212,6 +212,8 @@ final class StoreHarness {
     let notifier = FakeNotifier()
     let display = FakeDisplay()
     let clock: TestClock
+    /// Every line the store logged, oldest first.
+    private(set) var logged: [String] = []
     /// Runs on the same clock as the store, so `runDue()` follows `clock.advance`.
     let scheduler: ManualScheduler
     let defaults: UserDefaults = {
@@ -240,7 +242,8 @@ final class StoreHarness {
             scheduler: scheduler ?? self.scheduler,
             display: display,
             now: { clock.now },
-            defaults: defaults
+            defaults: defaults,
+            log: { [self] _, message in logged.append(message) }
         ))
     }
 }
