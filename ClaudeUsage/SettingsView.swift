@@ -657,8 +657,7 @@ private struct DeveloperSettingsView: View {
     @ViewBuilder
     private func rateLimitLabel(now: Date) -> some View {
         if let until = usage.rateLimitedUntil, until > now {
-            let remaining = Int(until.timeIntervalSince(now))
-            Label("Active — clears in \(remaining)s", systemImage: "hourglass")
+            Label("Active — clears in \(RateLimitCountdown.format(until.timeIntervalSince(now)))", systemImage: "hourglass")
                 .labelStyle(.titleAndIcon)
                 .foregroundStyle(.orange)
                 .monospacedDigit()

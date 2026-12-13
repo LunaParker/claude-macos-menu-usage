@@ -35,6 +35,20 @@ struct RateLimitCountdownTests {
         #expect(RateLimitCountdown.format(300) == "5m 00s")
     }
 
+    @Test("an hour or more reads as hours and zero-padded minutes")
+    func hoursAndMinutes() {
+        #expect(RateLimitCountdown.format(3600) == "1h 00m")
+        #expect(RateLimitCountdown.format(5400) == "1h 30m")
+        #expect(RateLimitCountdown.format(7200) == "2h 00m")
+    }
+
+    @Test("minutes round up like the menu bar's countdown, so the hour form holds until 59 minutes are left")
+    func hourBoundary() {
+        #expect(RateLimitCountdown.format(3601) == "1h 01m")
+        #expect(RateLimitCountdown.format(3541) == "1h 00m")
+        #expect(RateLimitCountdown.format(3540) == "59m 00s")
+    }
+
     // MARK: footerText
 
     @Test("footer text names the remaining cooldown")
