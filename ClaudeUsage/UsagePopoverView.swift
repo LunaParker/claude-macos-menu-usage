@@ -633,10 +633,14 @@ private struct RateLimitedView: View {
 /// Pure formatting shared by `RateLimitedView` and `CooldownFooterLine`,
 /// kept free of SwiftUI so it can be unit-tested.
 enum RateLimitCountdown {
-    /// Formats a duration as `"Mm SSs"` or `"SSs"` depending on magnitude.
-    /// Rounds up so the countdown never flashes "0s" before actually clearing.
+    /// `"Hh MMm"`, `"Mm SSs"` or `"SSs"` by magnitude. Rounds up, as the menu bar's
+    /// countdown does, so it never flashes "0s" before actually clearing.
     static func format(_ seconds: TimeInterval) -> String {
         let total = max(1, Int(seconds.rounded(.up)))
+        let roundedMinutes = (total + 59) / 60
+        if roundedMinutes >= 60 {
+            return String(format: "%dh %02dm", roundedMinutes / 60, roundedMinutes % 60)
+        }
         let minutes = total / 60
         let secs = total % 60
         if minutes > 0 {
